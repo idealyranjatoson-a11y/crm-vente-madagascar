@@ -1,0 +1,301 @@
+import { useState, useMemo, useCallback } from "react";
+import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
+
+const CATEGORIES_DEPENSES = ["Marchandises/Tissus", "Main d'œuvre", "Transport/Livraison", "Marketing/Pub", "Autres charges"];
+const STATUTS = ["en attente", "payé", "livré", "annulé"];
+const STATUT_COLORS = { "en attente": "#F59E0B", "payé": "#3B82F6", "livré": "#10B981", "annulé": "#EF4444" };
+
+const formatMGA = (n) => `${Number(n || 0).toLocaleString("fr-FR")} Ar`;
+const today = () => new Date().toISOString().split("T")[0];
+
+const INITIAL_COMMANDES = [];
+const INITIAL_DEPENSES = [];
+
+export default function GestionBoutique() {
+  const [tab, setTab] = useState("dashboard");
+  const [commandes, setCommandes] = useState(INITIAL_COMMANDES);
+  const [depenses, setDepenses] = useState(INITIAL_DEPENSES);
+  const [showCmdForm, setShowCmdForm] = useState(false);
+  const [showDepForm, setShowDepForm] = useState(false);
+  const [editCmd, setEditCmd] = useState(null);
+  const [editDep, setEditDep] = useState(null);
+  const [alert, setAlert] = useState(null);
+  const [filterStatut, setFilterStatut] = useState("tous");
+  const [periodeAnalyse, setPeriodeAnalyse] = useState("mois");
+
+  const [cmdForm, setCmdForm] = useState({ client: "", produit: "", taille: "", couleur: "", quantite: 1, prix: "", dateCommande: today(), dateLivraison: "", statut: "en attente" });
+  const [depForm, setDepForm] = useState({ categorie: CATEGORIES_DEPENSES[0], description: "", montant: "", date: today() });
+
+  const showAlert = (msg, type = "info") => { setAlert({ msg, type }); setTimeout(() => setAlert(null), 4000); };
+
+  // Calculs financiers
+  const ca = useMemo(() => commandes.filter(c => c.statut !== "annulé").reduce((s, c) => s + Number(c.prix) * Number(c.quantite), 0), [commandes]);
+  const totalDepenses = useMemo(() => depenses.reduce((s, d) => s + Number(d.montant), 0), [depenses]);
+  const beneficeNet = ca - totalDepenses;
+
+  const depParCategorie = useMemo(() => {
+    const map = {};
+    CATEGORIES_DEPENSES.forEach(c => map[c] = 0);
+    depenses.forEach(d => map[d.categorie] = (map[d.categorie] || 0) + Number(d.montant));
+    return map;
+  }, [depenses]);
+
+  const produitsPlusVendus = useMemo(() => {
+    const map = {};
+    commandes.filter(c => c.statut !== "annulé").forEach(c => {
+      map[c.produit] = (map[c.produit] || 0) + Number(c.quantite);
+    });
+    return Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  }, [commandes]);
+
+  // Données graphique mensuel
+  const chartData = useMemo(() => {
+    const map = {};
+    commandes.filter(c => c.statut !== "annulé").forEach(c => {
+      const key = c.dateCommande.slice(0, 7);
+      if (!map[key]) map[key] = { mois: key, ca: 0, depenses: 0 };
+      map[key].ca += Number(c.prix) * Number(c.quantite);
+    });
+    depenses.forEach(d => {
+      const key = d.date.slice(0, 7);
+      if (!map[key]) map[key] = { mois: key, ca: 0, depenses: 0 };
+      map[key].depenses += Number(d.montant);
+    });
+    return Object.values(map).sort((a, b) => a.mois.localeCompare(b.mois)).map(r => ({ ...r, benefice: r.ca - r.depenses }));
+  }, [commandes, depenses]);
+
+  // Alertes automatiques
+  const alertes = useMemo(() => {
+    const msgs = [];
+    if (beneficeNet < 0) msgs.push({ type: "danger", msg: "⚠️ Perte nette détectée ! Vos dépenses dépassent votre CA." });
+    const caMax = Math.max(...Object.values(depParCategorie), 1);
+    Object.entries(depParCategorie).forEach(([cat, val]) => {
+      if (val / totalDepenses > 0.6 && totalDepenses > 0) msgs.push({ type: "warning", msg: `📊 "${cat}" représente plus de 60% de vos dépenses.` });
+    });
+    const margeFaible = commandes.filter(c => c.statut !== "annulé" && Number(c.prix) < 5000);
+    if (margeFaible.length > 0) msgs.push({ type: "warning", msg: `💡 ${margeFaible.length} commande(s) avec un prix inférieur à 5 000 Ar — vérifiez la rentabilité.` });
+    return msgs;
+  }, [beneficeNet, depParCategorie, totalDepenses, commandes]);
+
+  // Commandes filtrées
+  const cmdsFiltrees = useMemo(() => filterStatut === "tous" ? commandes : commandes.filter(c => c.statut === filterStatut), [commandes, filterStatut]);
+
+  const saveCommande = () => {
+    if (!cmdForm.produit || !cmdForm.prix) { showAlert("Produit et prix sont obligatoires.", "danger"); return; }
+    if (editCmd !== null) {
+      setCommandes(prev => prev.map((c, i) => i === editCmd ? { ...cmdForm } : c));
+      showAlert("Commande mise à jour ✓", "success");
+      setEditCmd(null);
+    } else {
+      setCommandes(prev => [...prev, { ...cmdForm, id: Date.now() }]);
+      showAlert("Commande ajoutée ✓", "success");
+    }
+    setCmdForm({ client: "", produit: "", taille: "", couleur: "", quantite: 1, prix: "", dateCommande: today(), dateLivraison: "", statut: "en attente" });
+    setShowCmdForm(false);
+  };
+
+  const saveDepense = () => {
+    if (!depForm.montant || !depForm.description) { showAlert("Description et montant sont obligatoires.", "danger"); return; }
+    if (editDep !== null) {
+      setDepenses(prev => prev.map((d, i) => i === editDep ? { ...depForm } : d));
+      showAlert("Dépense mise à jour ✓", "success");
+      setEditDep(null);
+    } else {
+      setDepenses(prev => [...prev, { ...depForm, id: Date.now() }]);
+      showAlert("Dépense enregistrée ✓", "success");
+    }
+    setDepForm({ categorie: CATEGORIES_DEPENSES[0], description: "", montant: "", date: today() });
+    setShowDepForm(false);
+  };
+
+  const deleteCmd = (i) => { if (confirm("Supprimer cette commande ?")) { setCommandes(prev => prev.filter((_, idx) => idx !== i)); showAlert("Commande supprimée.", "info"); } };
+  const deleteDep = (i) => { if (confirm("Supprimer cette dépense ?")) { setDepenses(prev => prev.filter((_, idx) => idx !== i)); showAlert("Dépense supprimée.", "info"); } };
+
+  const openEditCmd = (i) => { setCmdForm({ ...commandes[i] }); setEditCmd(i); setShowCmdForm(true); };
+  const openEditDep = (i) => { setDepForm({ ...depenses[i] }); setEditDep(i); setShowDepForm(true); };
+
+  const tabs = [
+    { id: "dashboard", label: "🏠 Tableau de bord" },
+    { id: "commandes", label: "📦 Commandes" },
+    { id: "depenses", label: "💸 Dépenses" },
+    { id: "analyse", label: "📊 Analyse" },
+  ];
+
+  return (
+    <div style={{ fontFamily: "'Segoe UI', system-ui, sans-serif", background: "#0F1117", minHeight: "100vh", color: "#E8E8E8", fontSize: 14 }}>
+      {/* Header */}
+      <div style={{ background: "linear-gradient(135deg, #1A1D2E 0%, #16192A 100%)", borderBottom: "1px solid #2A2D3E", padding: "14px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", position: "sticky", top: 0, zIndex: 100 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ fontSize: 22 }}>👗</span>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 16, color: "#fff", letterSpacing: "0.5px" }}>Ma Boutique</div>
+            <div style={{ fontSize: 11, color: "#8B8FA8" }}>Gestion commerciale · Madagascar</div>
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 6 }}>
+          {alertes.length > 0 && <span style={{ background: "#EF4444", color: "#fff", borderRadius: 20, padding: "3px 10px", fontSize: 12, fontWeight: 600 }}>⚠️ {alertes.length} alerte{alertes.length > 1 ? "s" : ""}</span>}
+        </div>
+      </div>
+
+      {/* Alert toast */}
+      {alert && <div style={{ position: "fixed", top: 70, right: 16, background: alert.type === "success" ? "#10B981" : alert.type === "danger" ? "#EF4444" : "#3B82F6", color: "#fff", padding: "10px 18px", borderRadius: 8, zIndex: 9999, fontWeight: 600, fontSize: 13, boxShadow: "0 4px 20px rgba(0,0,0,0.3)" }}>{alert.msg}</div>}
+
+      {/* Nav tabs */}
+      <div style={{ background: "#1A1D2E", borderBottom: "1px solid #2A2D3E", display: "flex", overflowX: "auto", gap: 0 }}>
+        {tabs.map(t => (
+          <button key={t.id} onClick={() => setTab(t.id)} style={{ background: "none", border: "none", color: tab === t.id ? "#C9A84C" : "#8B8FA8", padding: "12px 18px", cursor: "pointer", fontWeight: tab === t.id ? 700 : 400, borderBottom: tab === t.id ? "2px solid #C9A84C" : "2px solid transparent", fontSize: 13, whiteSpace: "nowrap", transition: "all 0.2s" }}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <div style={{ padding: 16, maxWidth: 900, margin: "0 auto" }}>
+
+        {/* ===== DASHBOARD ===== */}
+        {tab === "dashboard" && (
+          <div>
+            {/* KPI Cards */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginBottom: 20 }}>
+              {[
+                { label: "Chiffre d'affaires", value: formatMGA(ca), icon: "💰", color: "#10B981", sub: `${commandes.filter(c => c.statut !== "annulé").length} commande(s)` },
+                { label: "Dépenses totales", value: formatMGA(totalDepenses), icon: "📤", color: "#EF4444", sub: `${depenses.length} entrée(s)` },
+                { label: "Bénéfice net", value: formatMGA(beneficeNet), icon: "📈", color: beneficeNet >= 0 ? "#C9A84C" : "#EF4444", sub: beneficeNet >= 0 ? "Rentable ✓" : "Perte !" },
+                { label: "Commandes actives", value: commandes.filter(c => c.statut === "en attente" || c.statut === "payé").length, icon: "📦", color: "#3B82F6", sub: "en cours" },
+              ].map((kpi, i) => (
+                <div key={i} style={{ background: "#1A1D2E", border: "1px solid #2A2D3E", borderRadius: 10, padding: "16px 14px" }}>
+                  <div style={{ fontSize: 22, marginBottom: 6 }}>{kpi.icon}</div>
+                  <div style={{ color: "#8B8FA8", fontSize: 11, marginBottom: 4 }}>{kpi.label}</div>
+                  <div style={{ color: kpi.color, fontWeight: 700, fontSize: 18 }}>{kpi.value}</div>
+                  <div style={{ color: "#6B7280", fontSize: 11 }}>{kpi.sub}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Alertes */}
+            {alertes.length > 0 && (
+              <div style={{ marginBottom: 20 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "#E8E8E8", marginBottom: 8 }}>⚠️ Alertes</div>
+                {alertes.map((a, i) => (
+                  <div key={i} style={{ background: a.type === "danger" ? "#2D1515" : "#2D2415", border: `1px solid ${a.type === "danger" ? "#EF4444" : "#F59E0B"}`, borderRadius: 8, padding: "10px 14px", marginBottom: 6, fontSize: 13, color: a.type === "danger" ? "#FCA5A5" : "#FCD34D" }}>
+                    {a.msg}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Dépenses par catégorie */}
+            <div style={{ background: "#1A1D2E", border: "1px solid #2A2D3E", borderRadius: 10, padding: 16, marginBottom: 16 }}>
+              <div style={{ fontWeight: 700, marginBottom: 12, color: "#C9A84C" }}>💸 Dépenses par catégorie</div>
+              {CATEGORIES_DEPENSES.map(cat => {
+                const val = depParCategorie[cat] || 0;
+                const pct = totalDepenses > 0 ? (val / totalDepenses * 100).toFixed(1) : 0;
+                return (
+                  <div key={cat} style={{ marginBottom: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 3 }}>
+                      <span style={{ color: "#D1D5DB" }}>{cat}</span>
+                      <span style={{ color: "#C9A84C", fontWeight: 600 }}>{formatMGA(val)} <span style={{ color: "#6B7280" }}>({pct}%)</span></span>
+                    </div>
+                    <div style={{ height: 6, background: "#2A2D3E", borderRadius: 3, overflow: "hidden" }}>
+                      <div style={{ width: `${pct}%`, height: "100%", background: "#C9A84C", borderRadius: 3, transition: "width 0.5s" }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Top produits */}
+            {produitsPlusVendus.length > 0 && (
+              <div style={{ background: "#1A1D2E", border: "1px solid #2A2D3E", borderRadius: 10, padding: 16 }}>
+                <div style={{ fontWeight: 700, marginBottom: 12, color: "#C9A84C" }}>🏆 Produits les plus vendus</div>
+                {produitsPlusVendus.map(([produit, qte], i) => (
+                  <div key={produit} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+                    <span style={{ background: "#2A2D3E", borderRadius: 6, width: 24, height: 24, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: "#C9A84C" }}>#{i + 1}</span>
+                    <span style={{ flex: 1, color: "#E8E8E8" }}>{produit}</span>
+                    <span style={{ color: "#10B981", fontWeight: 600 }}>{qte} unité(s)</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ===== COMMANDES ===== */}
+        {tab === "commandes" && (
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <div style={{ fontWeight: 700, fontSize: 15, color: "#C9A84C" }}>📦 Commandes ({commandes.length})</div>
+              <button onClick={() => { setEditCmd(null); setCmdForm({ client: "", produit: "", taille: "", couleur: "", quantite: 1, prix: "", dateCommande: today(), dateLivraison: "", statut: "en attente" }); setShowCmdForm(true); }} style={{ background: "#C9A84C", border: "none", color: "#0F1117", padding: "8px 16px", borderRadius: 8, fontWeight: 700, cursor: "pointer", fontSize: 13 }}>+ Nouvelle commande</button>
+            </div>
+
+            {/* Filtre statut */}
+            <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
+              {["tous", ...STATUTS].map(s => (
+                <button key={s} onClick={() => setFilterStatut(s)} style={{ background: filterStatut === s ? "#C9A84C" : "#1A1D2E", border: "1px solid " + (filterStatut === s ? "#C9A84C" : "#2A2D3E"), color: filterStatut === s ? "#0F1117" : "#8B8FA8", padding: "5px 12px", borderRadius: 20, cursor: "pointer", fontSize: 12, fontWeight: 600, textTransform: "capitalize" }}>{s}</button>
+              ))}
+            </div>
+
+            {/* Formulaire commande */}
+            {showCmdForm && (
+              <div style={{ background: "#1A1D2E", border: "1px solid #C9A84C", borderRadius: 10, padding: 16, marginBottom: 16 }}>
+                <div style={{ fontWeight: 700, color: "#C9A84C", marginBottom: 12 }}>{editCmd !== null ? "✏️ Modifier la commande" : "➕ Nouvelle commande"}</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  {[
+                    { label: "Client (optionnel)", key: "client", type: "text", placeholder: "Nom du client" },
+                    { label: "Produit *", key: "produit", type: "text", placeholder: "Ex: Robe longue" },
+                    { label: "Taille", key: "taille", type: "text", placeholder: "S / M / L / XL" },
+                    { label: "Couleur", key: "couleur", type: "text", placeholder: "Rouge, noir..." },
+                    { label: "Quantité", key: "quantite", type: "number", placeholder: "1" },
+                    { label: "Prix unitaire (Ar) *", key: "prix", type: "number", placeholder: "0" },
+                    { label: "Date commande", key: "dateCommande", type: "date" },
+                    { label: "Date livraison prévue", key: "dateLivraison", type: "date" },
+                  ].map(f => (
+                    <div key={f.key}>
+                      <label style={{ fontSize: 11, color: "#8B8FA8", display: "block", marginBottom: 4 }}>{f.label}</label>
+                      <input type={f.type} value={cmdForm[f.key]} onChange={e => setCmdForm(p => ({ ...p, [f.key]: e.target.value }))} placeholder={f.placeholder} style={{ width: "100%", background: "#0F1117", border: "1px solid #2A2D3E", color: "#E8E8E8", padding: "7px 10px", borderRadius: 6, fontSize: 13, boxSizing: "border-box" }} />
+                    </div>
+                  ))}
+                  <div style={{ gridColumn: "1/-1" }}>
+                    <label style={{ fontSize: 11, color: "#8B8FA8", display: "block", marginBottom: 4 }}>Statut</label>
+                    <select value={cmdForm.statut} onChange={e => setCmdForm(p => ({ ...p, statut: e.target.value }))} style={{ width: "100%", background: "#0F1117", border: "1px solid #2A2D3E", color: "#E8E8E8", padding: "7px 10px", borderRadius: 6, fontSize: 13 }}>
+                      {STATUTS.map(s => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                  <button onClick={saveCommande} style={{ background: "#C9A84C", border: "none", color: "#0F1117", padding: "8px 20px", borderRadius: 8, fontWeight: 700, cursor: "pointer", fontSize: 13 }}>Enregistrer</button>
+                  <button onClick={() => { setShowCmdForm(false); setEditCmd(null); }} style={{ background: "#2A2D3E", border: "none", color: "#E8E8E8", padding: "8px 16px", borderRadius: 8, cursor: "pointer", fontSize: 13 }}>Annuler</button>
+                </div>
+              </div>
+            )}
+
+            {/* Liste commandes */}
+            {cmdsFiltrees.length === 0 ? (
+              <div style={{ textAlign: "center", padding: 40, color: "#4B5563" }}>Aucune commande. Cliquez sur "+ Nouvelle commande".</div>
+            ) : cmdsFiltrees.map((c, i) => (
+              <div key={c.id || i} style={{ background: "#1A1D2E", border: "1px solid #2A2D3E", borderRadius: 10, padding: "12px 14px", marginBottom: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                      <span style={{ fontWeight: 700, color: "#E8E8E8" }}>{c.produit}</span>
+                      <span style={{ background: STATUT_COLORS[c.statut] + "22", color: STATUT_COLORS[c.statut], border: `1px solid ${STATUT_COLORS[c.statut]}44`, borderRadius: 20, padding: "2px 8px", fontSize: 11, fontWeight: 600 }}>{c.statut}</span>
+                    </div>
+                    <div style={{ color: "#8B8FA8", fontSize: 12 }}>
+                      {c.client && <span>👤 {c.client} · </span>}
+                      {c.taille && <span>📐 {c.taille} · </span>}
+                      {c.couleur && <span>🎨 {c.couleur} · </span>}
+                      <span>Qté: {c.quantite}</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: "#6B7280", marginTop: 2 }}>
+                      📅 {c.dateCommande}{c.dateLivraison ? ` → Livraison: ${c.dateLivraison}` : ""}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: "right", marginLeft: 12 }}>
+                    <div style={{ fontWeight: 700, color: "#10B981", fontSize: 15 }}>{formatMGA(Number(c.prix) * Number(c.quantite))}</div>
+                    <div style={{ color: "#6B7280", fontSize: 11 }}>{formatMGA(c.prix)}/u</div>
+                    <div style={{ display: "flex", gap: 4, marginTop: 6, justifyContent: "flex-end" }}>
+                      <button onClick={() => openEditCmd(commandes.indexOf(c))} style={{ background: "#2A2D3E", border: "none", color: "#C9A84C", padding: "4px 8px", borderRadius: 6, cursor: "pointer", fontSize: 11 }}>✏️</button>
+                      <button onClick={() => deleteCmd(commandes.indexOf(c))} style={{ background: "#2A2D3E", border: "none", color: "#EF4444", padding: "4px 8px", borderRadius: 6, cursor: "pointer", fontSize: 11 }}>🗑️</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
